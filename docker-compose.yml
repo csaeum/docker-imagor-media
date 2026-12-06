@@ -1,0 +1,109 @@
+# docker-compose.yaml - Imagor - START
+services:
+
+  # ========================================
+  # imagor (offizielles Image, gepinnte Version statt latest)
+  # ========================================
+  imagor:
+    image: shumc/imagor:${IMAGOR_IMAGE_TAG}
+    container_name: ${COMPOSE_PROJECT_NAME}
+    restart: unless-stopped
+    environment:
+      - TZ=${TIMEZONE}
+      - PORT=8000
+
+      # ----------------------------------------
+      # HTTP-Loader: Quellbilder werden per HTTP von der Shop-Domain geholt.
+      # Allowlist + Netzwerk-Blocks sind Pflicht, sonst waere imagor ein offener
+      # SSRF-URL-Proxy (siehe docs.imagor.net/loader-http).
+      # ----------------------------------------
+      - HTTP_LOADER_ALLOWED_SOURCES=${HTTP_LOADER_ALLOWED_SOURCES}
+      - HTTP_LOADER_BLOCK_LOOPBACK_NETWORKS=1
+      - HTTP_LOADER_BLOCK_PRIVATE_NETWORKS=1
+      - HTTP_LOADER_BLOCK_LINK_LOCAL_NETWORKS=1
+      - IMAGOR_LOAD_TIMEOUT=${IMAGOR_LOAD_TIMEOUT}
+
+      # ----------------------------------------
+      # Sicherheit: aktuell UNSAFE (unsignierte URLs), da ImagorUrlBuilder im
+      # Plugin WSC_SWPlugin_AiSeoTools noch keine Signierung implementiert.
+      # IMAGOR_SECRET ist unten in der .env als CHANGE_ME vorbereitet, aber
+      # solange IMAGOR_UNSAFE=1 aktiv ist, wird er nicht verwendet.
+      # NICHT im Alleingang auf signiert umstellen -> wuerde alle
+      # Plugin-Requests brechen, das ist eine koordinierte Aenderung in
+      # BEIDEN Repos (siehe README.md "Bekannte Einschraenkung").
+      # ----------------------------------------
+      - IMAGOR_UNSAFE=1
+      - IMAGOR_SECRET=${IMAGOR_SECRET}
+
+      # ----------------------------------------
+      # Result-Storage: cached die fertigen (u.a. wasserzeichenversehenen)
+      # Bild-Varianten, damit imagor nicht bei jedem Request neu rendert.
+      # ----------------------------------------
+      - FILE_RESULT_STORAGE_BASE_DIR=/mnt/result
+      - FILE_RESULT_STORAGE_EXPIRATION=${RESULT_STORAGE_EXPIRATION}
+
+      # ----------------------------------------
+      # Moderne Formate automatisch ausliefern, wenn der Browser sie unterstuetzt
+      # ----------------------------------------
+      - IMAGOR_AUTO_WEBP=1
+      - IMAGOR_AUTO_AVIF=1
+    volumes:
+      - result-storage:/mnt/result
+      - /etc/localtime:/etc/localtime:ro
+    networks:
+      - default
+      - ${PROXY_NETWORK}
+    labels:
+      # ----------------------------------------
+      # Self-Healing
+      # ----------------------------------------
+      - autoheal=true
+      - autoheal.stop.timeout=10
+      # ----------------------------------------
+      # Traefik
+      # ----------------------------------------
+      - traefik.enable=true
+      - traefik.docker.network=${PROXY_NETWORK}
+      # HTTP -> HTTPS Redirect
+      - traefik.http.routers.${COMPOSE_PROJECT_NAME}-http.rule=${HOSTRULE}
+      - traefik.http.routers.${COMPOSE_PROJECT_NAME}-http.entrypoints=web-http
+      - traefik.http.routers.${COMPOSE_PROJECT_NAME}-http.middlewares=redirect-to-https@file
+      # HTTPS Router
+      - traefik.http.routers.${COMPOSE_PROJECT_NAME}.rule=${HOSTRULE}
+      - traefik.http.routers.${COMPOSE_PROJECT_NAME}.entrypoints=websecure-https
+      - traefik.http.routers.${COMPOSE_PROJECT_NAME}.tls.certresolver=letsEncrypt
+      - traefik.http.services.${COMPOSE_PROJECT_NAME}.loadbalancer.server.port=8000
+    healthcheck:
+      # Kein offizieller Health-Endpoint dokumentiert (kein HEALTHCHECK im
+      # offiziellen Dockerfile). WICHTIG: das Image hat KEIN wget installiert
+      # (nur curl, siehe eigenes Dockerfile von cshum/imagor) - ein wget-Check
+      # schlaegt deshalb immer sofort fehl ("command not found") und blockiert
+      # "up -d" dauerhaft. curl OHNE -f/--fail liefert Exit-Code 0 bei JEDER
+      # HTTP-Antwort (auch 4xx/5xx) - genau das soll hier geprueft werden:
+      # "antwortet der Server ueberhaupt", nicht "liefert er 2xx auf /".
+      test: ["CMD", "curl", "-s", "-o", "/dev/null", "http://127.0.0.1:8000/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+networks:
+  default:
+    driver: bridge
+  traefik_proxy_network:
+    external: true
+    name: ${PROXY_NETWORK}
+
+volumes:
+  result-storage:
+    driver: local
+    driver_opts:
+      device: ${PWD}/volumes/result
+      o: bind
+      type: none
+# docker-compose.yaml - Imagor - ENDE
